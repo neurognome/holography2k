@@ -118,6 +118,44 @@ function test_holeburn_fit()
         ['the naive inversion happens to work on this test case, so the test ' ...
          'does not discriminate (rms %.3f)'], naive_rms);
 
+    % ---- A Z STACK: the holes are in ONE plane, the rest are blank ---------
+    % This is why a stack is worth commanding at all. The burn is judged on a
+    % focal plane, and the plane may simply be wrong; a dense stack means the
+    % holes are somewhere in it. detect_holeburns takes the difference PLANE BY
+    % PLANE and keeps the maximum, so whichever plane saw them wins. Averaging
+    % the stack first would dilute a small local intensity drop by every
+    % out-of-focus plane -- here, by four of five.
+    NP = 5;
+    IN_FOCUS = 4;
+    base_st = zeros(SZ, SZ, NP);
+    post_st = zeros(SZ, SZ, NP);
+    for s = 1:NP
+        if s == IN_FOCUS
+            [b, p_] = local_scene(SZ, land);
+        else
+            [b, p_] = local_scene(SZ, zeros(0, 2));   % no holes in this plane
+        end
+        base_st(:,:,s) = b;
+        post_st(:,:,s) = p_;
+    end
+
+    [m_st, f_st, d_st] = detect_holeburns(base_st, post_st, commanded);
+    assert(sum(f_st) >= 34, ...
+        'a stack with the holes in plane %d should still find them, found %d', ...
+        IN_FOCUS, sum(f_st));
+    err_st = sqrt(sum((m_st(f_st,:) - land(f_st,:)).^2, 2));
+    assert(max(err_st) < 1.5, ...
+        'stack detection is off by up to %.2f px', max(err_st));
+    planes = [d_st(f_st).plane];
+    assert(median(planes) == IN_FOCUS, ...
+        ['the reported plane should be the one the holes are in (%d), median was ' ...
+         '%g -- that number is how a tilted slide or a bad focus shows itself'], ...
+        IN_FOCUS, median(planes));
+
+    fit_st = fit_holeburn_offsets(commanded, m_st, f_st, 'ScaleCenter', C);
+    assert(fit_st.ok && abs(fit_st.s - S_TRUE) < 1e-3, ...
+        'the fit from a stack should match the 2-D one (s %.5f)', fit_st.s);
+
     % ---- refusal when too little was detected -------------------------------
     few = found; few(4:end) = false;
     bad = fit_holeburn_offsets(commanded, measured, few, 'ScaleCenter', C);
@@ -136,6 +174,7 @@ function q = local_apply(q, xoffset, yoffset, scale, c)
 end
 
 function [base, post] = local_scene(sz, land)
+%LOCAL_SCENE Pass an empty LAND for a plane with no holes in it.
 %LOCAL_SCENE A fluorescent slide before and after burning holes at LAND.
 %   Uneven illumination and shot-ish noise, because a detector that only works
 %   on a flat field is not one worth testing.

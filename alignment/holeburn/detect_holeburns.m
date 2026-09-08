@@ -2,7 +2,10 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
 %DETECT_HOLEBURNS Find each commanded hole in a before/after image pair.
 %   [measured, found, det] = DETECT_HOLEBURNS(base, post, commanded)
 %
-%   base, post  the SAME field, imaged before and after the burn (2D doubles)
+%   base, post  the SAME field, imaged before and after the burn. Either 2-D,
+%               or rows x cols x planes for a Z stack -- see the note on the
+%               per-plane difference below, which is what lets a burn survive
+%               having been imaged at slightly the wrong focus.
 %   commanded   Nx2 target positions, [row col] -- see the note below
 %   measured    Nx2 sub-pixel positions, NaN where nothing was found
 %   found       Nx1 logical
@@ -56,7 +59,7 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
     assert(size(commanded, 2) == 2, 'detect_holeburns:commanded', ...
         'commanded must be Nx2 ([row col]).');
 
-    [H, W] = size(base);
+    [H, W, n_planes] = size(base);
     n = size(commanded, 1);
 
     if isempty(o.Radius)
@@ -65,13 +68,36 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
     o.Radius = max(3, o.Radius);
 
     % 1-2. bright where a hole appeared, then DoG.
-    d   = local_gauss(base, o.FineSigma) - local_gauss(post, o.FineSigma);
+    %
+    % PER PLANE, THEN MAX. With a Z stack the difference is taken plane by plane
+    % and the maximum kept, which is what makes a wrong focal plane survivable:
+    % a hole shows up strongly in the one or two planes that were in focus on it
+    % and not at all in the rest, so the max picks whichever plane saw it. The
+    % alternative -- averaging the stack first -- dilutes a small local intensity
+    % drop by every out-of-focus plane and can bury it entirely.
+    %
+    % plane_of records which plane won at each pixel, so a tilted slide or a
+    % badly-chosen focus shows up as structure rather than as noise.
+    d = [];
+    plane_of = [];
+    for s = 1:n_planes
+        ds = local_gauss(base(:,:,s), o.FineSigma) - local_gauss(post(:,:,s), o.FineSigma);
+        if isempty(d)
+            d = ds;
+            plane_of = ones(H, W);
+        else
+            better = ds > d;
+            d(better) = ds(better);
+            plane_of(better) = s;
+        end
+    end
     dog = local_gauss(d, o.DoGSigma(1)) - local_gauss(d, o.DoGSigma(2));
 
     measured = nan(n, 2);
     found    = false(n, 1);
     det = struct('z', num2cell(nan(n,1)), 'peak', num2cell(nan(n,1)), ...
-                 'radius', num2cell(repmat(o.Radius, n, 1)));
+                 'radius', num2cell(repmat(o.Radius, n, 1)), ...
+                 'plane', num2cell(nan(n,1)));
 
     r = round(o.Radius);
     for i = 1:n
@@ -122,6 +148,7 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
         tot = sum(wgt(:));
         measured(i, 1) = sum(rr(:) .* wgt(:)) / tot;
         measured(i, 2) = sum(cc(:) .* wgt(:)) / tot;
+        det(i).plane = plane_of(gr, gc);
         found(i) = true;
     end
 end
