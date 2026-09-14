@@ -9,7 +9,11 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
 %   commanded   Nx2 target positions, [row col] -- see the note below
 %   measured    Nx2 sub-pixel positions, NaN where nothing was found
 %   found       Nx1 logical
-%   det         per-target diagnostics: z-score, peak value, search radius used
+%   det         per-target diagnostics: z-score, peak value, search radius, the
+%               plane it was sharpest in, how much DARKER it got, and -- when it
+%               was not accepted -- which test it failed. That last field is what
+%               makes the thresholds tunable by someone looking at a picture
+%               rather than by guesswork.
 %
 %   COORDINATES. commanded is [row col], i.e. [ScanImage Y, ScanImage X], which
 %   is the same order a holoRequest's targets are in. That is not a coincidence
@@ -39,6 +43,9 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
 %     'DoGSigma'    [small large] DoG sigmas       (default [1.5 5])
 %     'MinZ'        minimum robust z-score to accept (default 2.5)
 %     'CentroidR'   radius of the centroid patch   (default 4)
+%     'MinDrop'     least fraction of local baseline the spot must have LOST
+%                   (default 0.03). Checked on the raw images, in the plane the
+%                   spot was sharpest in.
 %
 %   See also: read_holeburn_tiff, fit_holeburn_offsets
 
@@ -48,6 +55,13 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
     p.addParameter('DoGSigma',  [1.5 5]);
     p.addParameter('MinZ',      2.5);
     p.addParameter('CentroidR', 4);
+    % A hole is DARKER than it was. Required explicitly rather than left to
+    % emerge from the DoG: the difference-of-Gaussians of a real hole has bright
+    % lobes around it, and on a noisy or drifting field those lobes, or a patch
+    % that simply got brighter, can clear the z-score gate on their own. This
+    % checks the RAW intensities at the accepted spot instead of the filtered
+    % ones, so it cannot be satisfied by filter shape.
+    p.addParameter('MinDrop',   0.03);   % fraction of local baseline
     p.parse(varargin{:});
     o = p.Results;
 
@@ -97,7 +111,9 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
     found    = false(n, 1);
     det = struct('z', num2cell(nan(n,1)), 'peak', num2cell(nan(n,1)), ...
                  'radius', num2cell(repmat(o.Radius, n, 1)), ...
-                 'plane', num2cell(nan(n,1)));
+                 'plane', num2cell(nan(n,1)), ...
+                 'drop', num2cell(nan(n,1)), ...
+                 'rejected', repmat({''}, n, 1));
 
     r = round(o.Radius);
     for i = 1:n
@@ -127,7 +143,15 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
 
         det(i).z    = z;
         det(i).peak = pk;
+        if pk <= 0
+            % The difference is base minus post, so a positive peak means the
+            % field got DARKER here. A negative one is a spot that brightened,
+            % which is not a hole whatever its z-score.
+            det(i).rejected = 'brightened, not a hole';
+            continue
+        end
         if z < o.MinZ
+            det(i).rejected = sprintf('z %.1f < %.1f', z, o.MinZ);
             continue
         end
 
@@ -146,9 +170,30 @@ function [measured, found, det] = detect_holeburns(base, post, commanded, vararg
         end
         [cc, rr] = meshgrid(pr_cols, pr_rows);
         tot = sum(wgt(:));
-        measured(i, 1) = sum(rr(:) .* wgt(:)) / tot;
-        measured(i, 2) = sum(cc(:) .* wgt(:)) / tot;
-        det(i).plane = plane_of(gr, gc);
+        mr = sum(rr(:) .* wgt(:)) / tot;
+        mc = sum(cc(:) .* wgt(:)) / tot;
+
+        % HOW MUCH DARKER, on the RAW images, in the plane that saw it. The
+        % z-score says the spot stands out from its surroundings AFTER
+        % filtering; this says fluorescence was actually lost there. They fail
+        % differently, which is the point of having both: a filter artefact can
+        % be locally prominent without anything having burned.
+        sp = plane_of(gr, gc);
+        det(i).plane = sp;
+        rr2 = max(1, round(mr) - 2) : min(H, round(mr) + 2);
+        cc2 = max(1, round(mc) - 2) : min(W, round(mc) + 2);
+        b0 = mean(mean(base(rr2, cc2, sp)));
+        a0 = mean(mean(post(rr2, cc2, sp)));
+        drop = (b0 - a0) / max(abs(b0), eps);
+        det(i).drop = drop;
+        if drop < o.MinDrop
+            det(i).rejected = sprintf('only %.1f%% darker (need %.1f%%)', ...
+                100*drop, 100*o.MinDrop);
+            continue
+        end
+
+        measured(i, 1) = mr;
+        measured(i, 2) = mc;
         found(i) = true;
     end
 end

@@ -156,6 +156,54 @@ function test_holeburn_fit()
     assert(fit_st.ok && abs(fit_st.s - S_TRUE) < 1e-3, ...
         'the fit from a stack should match the 2-D one (s %.5f)', fit_st.s);
 
+    % ---- A BRIGHT ARTEFACT MUST BE REFUSED ---------------------------------
+    % A hole is darker. That sounds too obvious to test, but the detector works
+    % on a difference-of-Gaussians, and the DoG of a spot that got BRIGHTER has
+    % a positive RING around it. The ring is a genuine local maximum, it is not
+    % marginal -- measured at z = 6 to 8 here, well clear of the 2.5 threshold
+    % and more convincing-looking than a real but faint hole -- and its centroid
+    % sits about 7 px off to one side. So the failure is not "an artefact is
+    % counted": it is "an artefact is counted AT THE WRONG PLACE", which feeds a
+    % 7 px lie into a fit whose whole job is to measure a shift of that order.
+    %
+    % Bright specks are not hypothetical on this rig: debris, a bead, or a patch
+    % that simply photoactivated rather than bleached.
+    BAD = [3 9 14 22 30 33];
+    is_bad = false(size(commanded, 1), 1);
+    is_bad(BAD) = true;
+
+    [b_a, p_a] = local_scene(SZ, land(~is_bad, :), land(is_bad, :));
+    [m_a, f_a, d_a] = detect_holeburns(b_a, p_a, commanded);
+
+    assert(~any(f_a(is_bad)), ...
+        'a spot that got BRIGHTER was accepted as a burned hole (targets %s)', ...
+        mat2str(find(f_a & is_bad)'));
+    assert(sum(f_a(~is_bad)) >= 28, ...
+        ['rejecting bright artefacts must not cost the real holes: only %d of ' ...
+         '30 survived'], sum(f_a(~is_bad)));
+    assert(all(contains({d_a(is_bad).rejected}, 'darker')), ...
+        'the rejection reason should name the test that failed: %s', ...
+        strjoin({d_a(is_bad).rejected}, ' | '));
+    % The surviving holes must also still be located properly: a darkness test
+    % that quietly dragged the centroids would be worse than no test.
+    keep = f_a & ~is_bad;
+    err_a = sqrt(sum((m_a(keep,:) - land(keep,:)).^2, 2));
+    assert(max(err_a) < 1.5, ...
+        'the real holes moved by up to %.2f px once artefacts were present', ...
+        max(err_a));
+
+    % And prove this test discriminates, without needing anyone to revert the
+    % code: with the darkness gate opened, every artefact IS accepted, each ~7 px
+    % from the truth. That is the bug, reproduced on demand.
+    [m_n, f_n] = detect_holeburns(b_a, p_a, commanded, 'MinDrop', -inf);
+    assert(all(f_n(is_bad)), ...
+        ['with MinDrop disabled the artefacts should sail through -- if they no ' ...
+         'longer do, this test has stopped testing anything']);
+    off = sqrt(sum((m_n(is_bad,:) - land(is_bad,:)).^2, 2));
+    assert(min(off) > 3, ...
+        ['the artefacts should be mislocalised onto the DoG ring (min %.1f px) ' ...
+         '-- otherwise accepting them would be harmless'], min(off));
+
     % ---- refusal when too little was detected -------------------------------
     few = found; few(4:end) = false;
     bad = fit_holeburn_offsets(commanded, measured, few, 'ScaleCenter', C);
@@ -173,11 +221,14 @@ function q = local_apply(q, xoffset, yoffset, scale, c)
     q(:,2) = scale * (q(:,2) - c(2)) + c(2) + yoffset;
 end
 
-function [base, post] = local_scene(sz, land)
-%LOCAL_SCENE Pass an empty LAND for a plane with no holes in it.
+function [base, post] = local_scene(sz, land, bright)
 %LOCAL_SCENE A fluorescent slide before and after burning holes at LAND.
+%   Pass an empty LAND for a plane with no holes in it, and optionally BRIGHT --
+%   positions that got BRIGHTER rather than darker, which is what debris, a bead
+%   or a photoactivated patch looks like, and which must not be read as a hole.
 %   Uneven illumination and shot-ish noise, because a detector that only works
 %   on a flat field is not one worth testing.
+    if nargin < 3, bright = zeros(0, 2); end
     [xx, yy] = meshgrid(1:sz, 1:sz);
     illum = 800 + 180 * exp(-((xx - 180).^2 + (yy - 300).^2) / (2 * 260^2));
     base = illum + 12 * randn(sz);
@@ -188,6 +239,10 @@ function [base, post] = local_scene(sz, land)
     for i = 1:size(land, 1)
         r0 = land(i,1); c0 = land(i,2);
         post = post - depth * exp(-((yy - r0).^2 + (xx - c0).^2) / (2 * sigma^2));
+    end
+    for i = 1:size(bright, 1)
+        r0 = bright(i,1); c0 = bright(i,2);
+        post = post + 300 * exp(-((yy - r0).^2 + (xx - c0).^2) / (2 * sigma^2));
     end
     post = post + 12 * randn(sz);
 end
