@@ -156,6 +156,61 @@ function test_holeburn_fit()
     assert(fit_st.ok && abs(fit_st.s - S_TRUE) < 1e-3, ...
         'the fit from a stack should match the 2-D one (s %.5f)', fit_st.s);
 
+    % ---- HOLES THAT REALLY MISS MUST NOT MOVE THE ANSWER --------------------
+    % Some holes always land badly: a dust grain, a half-burned hole, a centroid
+    % dragged onto a neighbouring blemish. They are DETECTED -- they look like
+    % holes -- they are just in the wrong place, so nothing upstream filters
+    % them. Least squares has no defence: one hole 40 px out moves the answer by
+    % 40/N px, and that error is then written and steers every future beam.
+    %
+    % The fit is median-based for this reason, so here four of 36 holes are
+    % displaced hard and the answer must not move.
+    BADPOS = [5 11 19 28];
+    m_out = measured;
+    m_out(BADPOS, :) = m_out(BADPOS, :) + repmat([38, -45], numel(BADPOS), 1);
+
+    fit_o = fit_holeburn_offsets(commanded, m_out, found, 'ScaleCenter', C);
+    assert(fit_o.ok, 'fit refused with outliers present: %s', fit_o.why);
+    assert(abs(fit_o.s - S_TRUE) < 1e-3, ...
+        'four bad holes moved the scale to %.5f (truth %.5f)', fit_o.s, S_TRUE);
+    assert(norm(fit_o.t - T_TRUE) < 1.0, ...
+        'four bad holes moved the translation to %s (truth %s)', ...
+        mat2str(fit_o.t, 4), mat2str(T_TRUE, 4));
+
+    % The same data through least squares, to show the test discriminates -- this
+    % is what the fit used to do, and it is wrong by pixels, not hundredths.
+    ls = local_ls(commanded(found,:), m_out(found,:), C);
+    assert(norm(ls - T_TRUE) > 2, ...
+        ['least squares survives this data (t %s), so the test does not ' ...
+         'discriminate -- make the outliers worse'], mat2str(ls, 4));
+    assert(norm(fit_o.t - T_TRUE) < 0.2 * norm(ls - T_TRUE), ...
+        'the median fit (%.2f px off) is not clearly better than least squares (%.2f px off)', ...
+        norm(fit_o.t - T_TRUE), norm(ls - T_TRUE));
+
+    % The bad holes must also be VISIBLY dropped rather than quietly averaged in:
+    % n_used below n_detected is what tells the operator some holes landed
+    % nowhere near the others.
+    assert(fit_o.n_used <= fit_o.n_detected - numel(BADPOS), ...
+        'the outliers were kept: %d used of %d detected', ...
+        fit_o.n_used, fit_o.n_detected);
+
+    % And the reported error: the median barely moves while the rms jumps. The
+    % before-fit numbers are the honest place to see this, since nothing trims
+    % them -- which is the point of reporting both. Measured here: rms 17.8 ->
+    % 22.0, median 17.65 -> 18.17. The median does move a little, and should --
+    % four of 34 values shifting does move a rank -- so the claim is the ratio,
+    % not immunity.
+    d_med = fit_o.med_before_px - fit.med_before_px;
+    d_rms = fit_o.rms_before_px - fit.rms_before_px;
+    assert(d_rms > 3, ...
+        ['the rms should visibly react to four bad holes (%.2f -> %.2f), or ' ...
+         'reporting both numbers tells the operator nothing'], ...
+        fit.rms_before_px, fit_o.rms_before_px);
+    assert(d_med < 0.25 * d_rms, ...
+        ['the median should barely react (moved %.2f px against the rms %.2f px), ' ...
+         'otherwise it is no more robust than the rms it sits next to'], ...
+        d_med, d_rms);
+
     % ---- A BRIGHT ARTEFACT MUST BE REFUSED ---------------------------------
     % A hole is darker. That sounds too obvious to test, but the detector works
     % on a difference-of-Gaussians, and the DoG of a spot that got BRIGHTER has
@@ -219,6 +274,18 @@ function q = local_apply(q, xoffset, yoffset, scale, c)
 %LOCAL_APPLY generate_holograms_new's target rewrite, verbatim in shape.
     q(:,1) = scale * (q(:,1) - c(1)) + c(1) + xoffset;
     q(:,2) = scale * (q(:,2) - c(2)) + c(2) + yoffset;
+end
+
+function t = local_ls(q, m, c)
+%LOCAL_LS The least-squares fit this function used to use, kept as a foil.
+%   Only used by the test, to show what the median estimator is protecting
+%   against rather than asserting it in the abstract.
+    u = q - c; v = m - c;
+    N = size(q, 1);
+    A = [u(:,1), ones(N,1), zeros(N,1)
+         u(:,2), zeros(N,1), ones(N,1)];
+    x = A \ [v(:,1); v(:,2)];
+    t = [x(2), x(3)];
 end
 
 function [base, post] = local_scene(sz, land, bright)

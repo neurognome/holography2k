@@ -47,6 +47,10 @@ function fit = fit_holeburn_offsets(commanded, measured, found, varargin)
 %                    whether a translation-plus-uniform-scale model can describe
 %                    the error at all. If it stays high while rms_before is
 %                    high, the problem is not an offset.
+%   med_before_px and med_after_px are the same two quantities as medians, over
+%   every detected hole rather than only the ones the fit kept. Read them next to
+%   the rms: a big gap means a few holes landed badly, not that the model is
+%   wrong. The FIT ITSELF is median-based -- see local_solve.
 %
 %   rotation_deg is a DIAGNOSTIC only, from a full affine fit that is otherwise
 %   discarded: the holoRequest has no field for rotation, so this exists so that
@@ -94,6 +98,8 @@ function fit = fit_holeburn_offsets(commanded, measured, found, varargin)
     fit.residual      = nan(n, 2);
     fit.rms_before_px = NaN;
     fit.rms_after_px  = NaN;
+    fit.med_before_px = NaN;
+    fit.med_after_px  = NaN;
     fit.rotation_deg  = NaN;
     fit.xoffset = NaN; fit.yoffset = NaN; fit.scale = NaN;
     fit.s = NaN; fit.t = [NaN NaN];
@@ -116,6 +122,7 @@ function fit = fit_holeburn_offsets(commanded, measured, found, varargin)
     end
 
     fit.rms_before_px = local_rms(measured(found, :) - commanded(found, :));
+    fit.med_before_px = local_med(measured(found, :) - commanded(found, :));
 
     % --- robust fit of measured = s*(commanded - c) + c + t ------------------
     use = found;
@@ -145,6 +152,11 @@ function fit = fit_holeburn_offsets(commanded, measured, found, varargin)
     fit.used   = use;
     fit.n_used = sum(use);
     fit.rms_after_px = local_rms(fit.residual(use, :));
+    % The median error, reported next to the rms because they disagree in a way
+    % that is worth seeing: a couple of badly-placed holes lift the rms while
+    % leaving the median where it was, and that gap is the signature of "a few
+    % holes missed" rather than "the model does not fit".
+    fit.med_after_px = local_med(fit.residual(found, :));
 
     fit.s = s;
     fit.t = t;
@@ -168,25 +180,49 @@ function fit = fit_holeburn_offsets(commanded, measured, found, varargin)
     % used is how many survived outlier rejection. A big gap between them means
     % some holes landed nowhere near a translation-plus-scale prediction, which
     % is a different problem from not burning at all.
-    fit.why = sprintf('%d found, %d used of %d, rms %.2f -> %.2f px', ...
-        fit.n_detected, fit.n_used, n, fit.rms_before_px, fit.rms_after_px);
+    fit.why = sprintf('%d found, %d used of %d, rms %.2f -> %.2f px (median %.2f)', ...
+        fit.n_detected, fit.n_used, n, fit.rms_before_px, fit.rms_after_px, ...
+        fit.med_after_px);
 end
 
 % -------------------------------------------------------------------------
 function [s, t] = local_solve(q, m, c)
-%LOCAL_SOLVE Least squares for one shared scale and a per-axis translation.
-%   Both axes share s (that is what "uniform" means) but get their own offset,
-%   so the design matrix stacks the two axes into one system rather than
-%   fitting them separately -- fitting separately would give two scales.
+%LOCAL_SOLVE Medians, not least squares, for a shared scale and a translation.
+%   Some holes always land badly -- a dust grain, a hole that half-burned, a
+%   centroid dragged onto a neighbouring blemish -- and least squares has no
+%   defence against them: one hole 30 px out moves the answer by 30/N px and
+%   steers every future beam by it. The outlier trimming around this function
+%   helps, but trimming decides who is an outlier using an estimate that the
+%   outliers have already moved, which is the wrong way round.
+%
+%   So the estimate itself is a median in both parts. Both are 50%-breakdown:
+%   they are unchanged until nearly half the holes are wrong.
+%
+%   SCALE, from the ratio of distances over every pair of holes. A distance does
+%   not depend on where the grid sits, so this sees the scale without knowing the
+%   translation -- no need to estimate one to get the other, and no way for an
+%   error in one to leak into the other. Pairs that are close together are
+%   dropped: their ratio is mostly centroid noise divided by a small number.
+%
+%   TRANSLATION, the per-axis median of what is left once the scale is taken out.
     u = q - c;
     v = m - c;
     N = size(q, 1);
-    A = [u(:,1), ones(N,1), zeros(N,1)
-         u(:,2), zeros(N,1), ones(N,1)];
-    b = [v(:,1); v(:,2)];
-    x = A \ b;
-    s = x(1);
-    t = [x(2), x(3)];
+
+    [i, j] = find(triu(true(N), 1));
+    du = sqrt(sum((u(i,:) - u(j,:)).^2, 2));
+    dv = sqrt(sum((v(i,:) - v(j,:)).^2, 2));
+    wide = du >= max(3, 0.5 * median(du));
+    if ~any(wide)
+        wide = du > 0;      % everything is close together; use what there is
+    end
+    if any(wide)
+        s = median(dv(wide) ./ du(wide));
+    else
+        s = 1;              % a single point, or all of them coincident
+    end
+
+    t = median(v - s * u, 1);
 end
 
 function ang = local_rotation(q, m, c)
@@ -206,6 +242,16 @@ function ang = local_rotation(q, m, c)
     a11 = A1(1); a12 = A1(2);
     a21 = A2(1); a22 = A2(2);
     ang = atan2d(a21 - a12, a11 + a22);
+end
+
+function r = local_med(v)
+%LOCAL_MED Median distance, the outlier-proof companion to local_rms.
+    v = v(all(isfinite(v), 2), :);
+    if isempty(v)
+        r = NaN;
+    else
+        r = median(sqrt(sum(v.^2, 2)));
+    end
 end
 
 function r = local_rms(v)
