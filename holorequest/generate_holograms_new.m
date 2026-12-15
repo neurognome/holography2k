@@ -92,13 +92,14 @@ end
 % end
 
 %% new, 241029
-% drop low DE's...
+% drop low DE's -- and their powerbias with them, which the inline loop that
+% used to sit here did not (so any drop failed calculate_DE's size assert below
+% as "powerbias has N entries for M targets"). A pattern left with no target at
+% all fails the prime here, naming the targets, the DE they got and the likely
+% cause. See drop_low_de_targets.
 DE_floor = 0.05;
 disp("DROPPING LOW DEs")
-for p = patterns
-    slm_coords = function_SItoSLM(p.targets, CoC);
-    p.targets(slm_coords(:, end) < DE_floor, :) = [];
-end
+patterns = drop_low_de_targets(patterns, CoC, DE_floor);
 
 
 %% this is changed
