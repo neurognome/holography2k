@@ -68,10 +68,10 @@ different scope means editing that scope's rig file, not editing anything here.
 | `paths.calib_dir` | spatial (SLM↔camera) calibrations — read *and* written |
 | `paths.slm_sdk` | SLM vendor SDK, added to the path at listener start |
 | `paths.slm_lut_dir` | base for a relative `slm_lut` on an opto channel |
-| `paths.holo_scratch` | holeburn `.tif` staging for the live alignment flow |
+| `paths.holo_scratch` | the shared folder the SLM alignment's ScanImage stacks travel through (both the SI and holography computers must reach it) |
 | `paths.power_calib_dir` | where the `AutoLaserPowerCalib_*` scripts write LUTs |
 | `paths.holo_request` | the `holoRequest.mat` folder |
-| `paths.si_root` | the ScanImage box's drive, for tiff staging during alignment |
+| `paths.si_root` | the ScanImage box's drive; alignment stacks are logged there, then moved to `holo_scratch` |
 | `holo.cgh_method`, `holo.use_gpu`, `holo.slm_timeout_ms` | hologram compilation |
 | `opto` | the rig's ordered opto-channel table |
 | `serial.sutter.port` | the MP285 manipulator, which hangs off **this** machine |
@@ -90,8 +90,11 @@ anyone recalibrated.
 holorequest/     start_holo_listener (the live listener), HoloListener (its loop)
                  and HoloListenerMonitor (its status window), the holorequest
                  entry points, find_latest_calib, PlaySequence2K
-alignment/       SLM-to-camera alignment, PSF measurement, CoC fitting
-  alignSLMtoCam/   align_slm_to_camera_scope2k -> process_holeburns_claude
+slm_alignment/   THE SLM <-> camera <-> ScanImage alignment: SLMAlignmentApp (window),
+                 run_slm_alignment (headless), replay_slm_alignment; the +slmalign
+                 package. See slm_alignment/README.md
+alignment/       the OLD alignment (align_slm_to_camera_scope2k + its scripts,
+                 alignCodeDAQ2K, autoCalibSI), PSF measurement, holeburn offsets
 cgh/             hologram algorithms (Gerchberg-Saxton and friends)
 slm/             SLM start/stop, LUT calibration, the SLM class
 cameras/         ThorCam and Basler acquisition (vendor DLLs vendored in-tree)
@@ -108,7 +111,9 @@ tests/           bench checks: SLM range, zero-order location, ScanImage bounds,
 |---|---|
 | `holorequest/start_holo_listener` | the live listener during an experiment. Prints the config it resolved — read those lines and confirm they are your scope's. Async by default, with a **Holo Listener** status window (lamp + Start/Stop). Closing that window stops the listener; `'nogui'` skips it, `'blocking'` is the old Ctrl-C loop |
 | `holorequest/MsocketHolorequest2K` / `SingleHolorequest2K` | hand-run hologram compilation |
-| `alignment/alignSLMtoCam/align_slm_to_camera_scope2k` | the current SLM↔camera alignment |
+| `slm_alignment/SLMAlignmentApp` | the SLM↔camera↔ScanImage alignment, as a window. `ScopeController` on the DAQ and `start_si_listener` on the SI box answer it; nothing else has to be run by hand. Runbook: `slm_alignment/README.md` |
+| `slm_alignment/run_slm_alignment` / `replay_slm_alignment` | the same without the window; re-run the analysis on saved (or old) data and compare calibrations |
+| `alignment/alignSLMtoCam/align_slm_to_camera_scope2k` | the OLD alignment, kept until the new one has a run on the rig |
 | `AutoLaserPowerCalib_HWP` / `_EOM` / `_MOD` | photostim power calibration. `_EOM` is the one for a rig that sets power with a modulator rather than a rotator |
 | `calibrate_DE_powermeter` | diffraction-efficiency calibration |
 | `getImagingPSF` | PSF measurement |
@@ -119,6 +124,10 @@ bus is exclusive.
 
 ## Known rough edges
 
+- **The SLM alignment no longer needs `alignCodeDAQ2K` or `autoCalibSI`**
+  (`slm_alignment/` talks to ScopeController and the SI listener instead). The
+  bead-calibration scripts (`ao_bead_calibration/`, `get_psf_gated`) still use
+  `alignCodeDAQ2K`'s protocol; moving them to the DAQ power service is a follow-up.
 - **`alignment/alignCodeDAQ2K.m` is broken and still hardcoded.** It names DAQ
   channels and a dated power-calibration path directly, and it passes a 4th
   positional argument that `LaserPowerControl` stopped accepting — deliberately
