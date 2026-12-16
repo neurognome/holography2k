@@ -15,6 +15,7 @@ function test_slmalign_core()
     t_si_depth();
     t_burn_grid();
     t_stack_io();
+    t_plane_vs_mean();
     fprintf('PASS test_slmalign_core\n');
 end
 
@@ -207,6 +208,28 @@ function t_burn_grid()
     assert(all(H.burn_s <= cfg.burn.max_time_s * cfg.burn.long_factor + 1e-9), 'burn time capped');
 end
 
+function t_plane_vs_mean()
+%   Why holes are found plane by plane: a hole sharp on ONE of 15 planes, found
+%   on that plane, is lost when the 15 planes are averaged first (the old way).
+    cfg = slmalign.defaults(1100);
+    s = RandStream('mt19937ar', 'Seed', 8);
+    np = 15; n = 96;
+    before = 100 + 3 * randn(s, n, n, np);
+    after = before + 3 * randn(s, n, n, np);
+    [C, R] = meshgrid(1:n, 1:n);
+    after(:, :, 9) = after(:, :, 9) - 18 * exp(-((R - 40).^2 + (C - 57).^2) / (2 * 2.5^2));
+    zp = -Inf;
+    for q = 1:np
+        [r, cc, z] = slmalign.detect.hole_peak(before(:, :, q), after(:, :, q), true(n), cfg);
+        if z > zp, zp = z; rq = [r cc]; end
+    end
+    [~, ~, zm] = slmalign.detect.hole_peak(mean(before, 3), mean(after, 3), true(n), cfg);
+    assert(zp >= cfg.holes.fit_min_z && all(abs(rq - [40 57]) <= 1), ...
+        'per plane, the hole is found and strong enough to fit (z %.1f)', zp);
+    assert(zm < cfg.holes.fit_min_z, ...
+        'averaged over 15 planes it should fall below the fit gate (z %.1f)', zm);
+end
+
 function t_stack_io()
     f = [tempname() '.tif'];
     c = onCleanup(@() delete(f));
@@ -215,6 +238,21 @@ function t_stack_io()
     slmalign.io.write_stack(f, S, [1 2]);
     R = slmalign.io.read_stack(f, 3, [1 2], 'last');
     assert(isequal(R, S), 'read_stack must undo write_stack, plane and volume order included');
+
+    % channels that DIFFER, written in ScanImage's order (channel fastest), so a
+    % reader that took the wrong channel or the wrong stride would be caught
+    g = [tempname() '.tif'];
+    c2 = onCleanup(@() delete(g));
+    first = true;
+    for v = 1:2, for p = 1:3, for ch = 1:2
+        img = uint16(100 * ch + 10 * p + v) * ones(8, 9, 'uint16');
+        if first, imwrite(img, g, 'tif'); first = false;
+        else, imwrite(img, g, 'tif', 'WriteMode', 'append'); end
+    end, end, end
+    A = slmalign.io.read_stack(g, 3, [1 2], 1);
+    B = slmalign.io.read_stack(g, 3, [1 2], 'last');
+    assert(A(1, 1, 2, 2) == 122 && B(1, 1, 2, 2) == 222 && B(1, 1, 3, 1) == 231, ...
+        'read_stack must pick the right channel, plane and volume out of the interleave');
     try
         slmalign.io.read_stack(f, 4, [1 2]);
         error('test:noThrow', 'a frame count that does not divide must be an error');

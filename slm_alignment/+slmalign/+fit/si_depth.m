@@ -40,7 +40,9 @@ function out = si_depth(raw, bg, cfg)
     n0 = numel(peak_val);
     thresh = c.thresh_k * bg.std / sqrt(bg.n_frames + raw.n_frames);
     dim = peak_val < thresh;
-    sat = peak_val >= c.saturation;
+    % Saturation is a property of the MEASURED values, not of a fitted amplitude
+    % (a Gaussian through a bright, unsaturated box can overshoot the camera max).
+    sat = reshape(max(vals, [], 1), n_grid, n_planes) >= c.saturation;
     deep = peak_depth < c.depth_limits_um(1) | peak_depth > c.depth_limits_um(2);
     bad = dim | sat | deep | ~isfinite(peak_depth);
     peak_val(bad) = NaN;

@@ -91,6 +91,7 @@ classdef SimWorld < handle
 
         function [r, c] = cam_to_si(~, row, col, p)
             A = [1.25 0.05; -0.04 1.6];
+            if ~isscalar(p), p = p(:)'; end      % one plane per point, or one for all
             b = [row(:)' - 80 - 0.04 * p; col(:)' - 110 + 0.03 * p];
             rc = A \ b;
             r = reshape(rc(1, :), size(row));

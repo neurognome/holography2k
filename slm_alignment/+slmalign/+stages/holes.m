@@ -30,9 +30,21 @@ function res = holes(s)
     for p = 1:nP
         rows = find(T.plane == p & ~T.skip)';
         if isempty(rows), continue; end
-        if ~isempty(B.ref_files{p}), prev = rd(B.ref_files{p}); end
+        have_ref = ~isempty(B.ref_files{p});
+        if have_ref, prev = rd(B.ref_files{p}); end
         for i = rows
             cur = rd(B.files{i});
+            if ~have_ref && i == rows(1)
+                % No before-image at this Sutter position: the previous grab was
+                % taken at the last plane's depth, so the whole slide refocused
+                % between the two and the difference is not a hole. The old code
+                % never detected these either (reference_per_plane = false).
+                z(i) = 0;
+                method{i} = 'no reference';
+                prev = cur;
+                done = done + 1;
+                continue
+            end
             excl = false(sz);
             for h = max(1, size(hist, 1) - c.n_previous):size(hist, 1)
                 excl = excl | hypot(RR - hist(h, 1), CC - hist(h, 2)) <= c.excl_radius_si_px;
@@ -46,6 +58,9 @@ function res = holes(s)
                 masks = [{win & ~excl}, masks]; %#ok<AGROW>
                 names = [{'predicted'}, names]; %#ok<AGROW>
             end
+            % Settle for the window only on a STRONG find: noise in a 40-px window
+            % already scores above min_z, so stopping at min_z meant the whole-frame
+            % fallback never ran and a hole outside the window was lost.
             best = struct('z', -Inf, 'r', NaN, 'c', NaN, 'q', NaN, 'how', '');
             for m = 1:numel(masks)
                 cand = local_find(prev, cur, masks{m}, c, s.cfg);
@@ -53,7 +68,7 @@ function res = holes(s)
                     best = cand;
                     best.how = names{m};
                 end
-                if best.z >= c.min_z, break; end
+                if best.z >= c.fit_min_z, break; end
             end
             si_rc(i, :) = [best.r best.c];
             z(i) = best.z;
