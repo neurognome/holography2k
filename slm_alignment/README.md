@@ -84,14 +84,26 @@ The progress line under the stage list gives an estimate of the time left during
 ### When something goes wrong
 
 - **ABORT** stops the running stage at its next grab and leaves the beam off, the
-  Sutter at its reference and the SLM blank. Run the stage again when ready.
+  Sutter at its reference and the SLM blank. Pressed during a long compile, it
+  lands when that stage finishes, and the next stage does not start. Run the
+  stage again when ready.
 - **Every finished stage is saved** in the run folder
   (`<calib_dir>/alignment_runs/<date>_<time>_<nm>nm/`, shown at the top of the
   window). After a crash: `SLMAlignmentApp('Resume', '<run folder>')` (or **Resume
   run...**), set the Sutter reference again, and **Run remaining**. A stage that is
   re-run marks the stages that used its result **stale** (amber); re-run those too.
-- **ScanImage left in alignment settings** (the holography side died): on the SI
-  computer, `r.services{1}.restore()`.
+- **ScanImage left in alignment settings** (the holography side died, or closing
+  said some settings did not come back): on the SI computer,
+  `r.services{1}.restore()`. It reads every write back, and anything that still
+  will not return stays held (and is named) until it does, or until
+  `r.services{1}.forget()` drops it. With nothing held it does nothing at all.
+- **Resuming a run at another wavelength** closes the connected SLM (its board
+  is the wrong arm); connect the SLM again. Every stage that uses the SLM checks
+  this, scripted runs included.
+- **A stage shown amber (stale) still holds its result**: something it used was
+  re-run since. Re-running `burn_plan` does not invalidate a burn you already
+  did -- the hole analysis always uses the plan the burn executed -- it only
+  means a new plan exists that has not been burned.
 - **"below the calibrated minimum"**: the probe power is under the power LUT's
   range. The DAQ will not round it up (that would deliver more light than asked).
   Lower the camera exposure and raise the probe power, or recalibrate the LUT.
@@ -131,8 +143,10 @@ behaviours changed; each old one is still available through `cfg`:
 
 | old | now | old behaviour |
 |---|---|---|
-| hole detection averaged all 15 planes of each stack (a hole is sharp on one) and threw away the first hole of every plane | each plane differenced against the previous grab's same plane, strongest wins; a reference grab per plane gives the first hole a before-image | `holes.plane_mode = 'mean_all'`, `burn.reference_per_plane = false` |
-| hole search over the whole frame | a window around a running camera→SI prediction, whole-frame fallback | `holes.search = 'global'` |
+| hole detection averaged all 15 planes of each stack (a hole is sharp on one) and threw away the first hole of every plane | each plane differenced against the previous grab's same plane, strongest wins; a reference grab per plane gives the first hole a before-image | `holes.plane_mode = 'mean_all'`; `burn.reference_per_plane = false` (no reference grab, and -- as before -- the first hole of each plane is not detected) |
+| hole search over the whole frame | a window around a running camera→SI prediction; anything weaker than the fit gate there is retried over the whole frame | `holes.search = 'global'` |
+| background frames taken with whatever ScanImage was doing | ScanImage stopped first (the old script's `[0 0]`) | — |
+| SI→SLM fit excluded holes within 5 px of the frame edge, SI→camera within 9 | 9 px for both (`holes.edge_si_px`) | set it to 5 |
 | superfine spacing checked on the wrong points (never enforced) | enforced, in camera xy, sets built greedily | — (the old check was a bug) |
 | superfine spot xy one pixel down-right | exact | — |
 | fine pass skipped every 2-target hologram; settle pause keyed on the wrong index | all measured; settle on each sweep's first step | `fine.skip_two_target = true` |
