@@ -107,6 +107,15 @@ classdef Session < handle
         % ---- running stages ----------------------------------------------------
         function [ok, err] = run(obj, name)
             %RUN One stage. Never throws: returns ok and the error, and logs it.
+            %   An explicit run starts with a clean abort flag; run_remaining clears
+            %   it once for the whole sequence instead, so an ABORT that lands
+            %   between two stages stops the sequence rather than being forgotten.
+            obj.abort_requested = false;
+            [ok, err] = obj.run_stage(name);
+        end
+
+        function [ok, err] = run_stage(obj, name)
+            %RUN_STAGE run() without clearing the abort flag (see run_remaining).
             st = obj.stage(name);
             err = [];
             try
@@ -117,7 +126,15 @@ classdef Session < handle
                 ok = false;
                 return
             end
-            obj.abort_requested = false;
+            if obj.abort_requested
+                % Requested before the stage could start (e.g. while the previous
+                % stage was compiling and the click could not land until it ended).
+                err = MException('slmalign:aborted', 'Aborted by the operator.');
+                obj.last_error = err;
+                obj.log('Abort requested: not starting %s.', st.title);
+                ok = false;
+                return
+            end
             obj.set_status(name, 'running');
             obj.log('--- %s ---', st.title);
             t0 = tic;
@@ -155,12 +172,17 @@ classdef Session < handle
 
         function [ok, err] = run_remaining(obj, upto)
             %RUN_REMAINING Every stage that is not done, in order; stops at a failure.
+            %   The abort flag is cleared once, here, and checked before every
+            %   stage: an ABORT that lands between two stages -- which is when a
+            %   click queued during a long compile is delivered -- stops the
+            %   sequence instead of being cleared by the next stage's start.
             if nargin < 2, upto = obj.stages(end).name; end
+            obj.abort_requested = false;
             ok = true; err = [];
             for k = 1:numel(obj.stages)
                 n = obj.stages(k).name;
                 if ~strcmp(obj.status.(n), 'done')
-                    [ok, err] = obj.run(n);
+                    [ok, err] = obj.run_stage(n);
                     if ~ok, return; end
                 end
                 if strcmp(n, upto), return; end
@@ -212,6 +234,7 @@ classdef Session < handle
             %   Leaves the beam ON (up to cfg.power.live_max_on_s; the DAQ closes
             %   it after that) so the live view shows the spot. beam_off() ends it.
             obj.require('slm'); obj.require('power'); obj.require('camera');
+            obj.require_slm_wavelength();
             obj.ensure_power();
             holo = obj.hw.slm.compile([slm_xyz(:)' 1], false);
             obj.hw.slm.feed(holo);
@@ -221,6 +244,32 @@ classdef Session < handle
             obj.setup.test_spot = struct('slm', slm_xyz(:)', 'mW', mW, 'peak', peak);
             obj.log('Test spot at SLM [%s], %s: peak %.0f of %d.', num2str(slm_xyz(:)', '%.3g '), ...
                 local_mw(r, mW), peak, obj.hw.camera.max_value);
+        end
+
+        function stop_scanimage(obj)
+            %STOP_SCANIMAGE Make sure ScanImage is not imaging (old script's [0 0]).
+            %   Opening the alignment session on the SI computer stops any
+            %   acquisition (and snapshots the settings it will restore). Without
+            %   the service, say what the operator has to check by hand.
+            if isfield(obj.hw, 'si') && ~isempty(obj.hw.si)
+                obj.ensure_si();
+                obj.hw.si.stop_focus();
+            else
+                obj.log(['ScanImage service not connected: make sure ScanImage is NOT ' ...
+                         'imaging, or its fluorescence ends up in the background.']);
+            end
+        end
+
+        function plan = burned_plan(obj)
+            %BURNED_PLAN The burn plan the burn actually executed.
+            %   Holes are matched to plan rows by index, so the analysis must use
+            %   the plan the stacks came from -- not a burn_plan re-run since. A run
+            %   with no burn result (an old workspace being replayed) has only one.
+            if isfield(obj.results, 'burn') && isfield(obj.results.burn, 'plan')
+                plan = obj.results.burn.plan;
+            else
+                plan = obj.results.burn_plan;
+            end
         end
 
         function beam_off(obj)
@@ -397,9 +446,30 @@ classdef Session < handle
 
         function close(obj)
             %CLOSE End the run: safe, then hand back the DAQ and ScanImage, then ports.
+            obj.release();
+            for d = {'camera', 'stage', 'slm'}
+                if isfield(obj.hw, d{1}) && ~isempty(obj.hw.(d{1}))
+                    try, obj.hw.(d{1}).close(); catch, end
+                    obj.hw.(d{1}) = [];
+                end
+            end
+            obj.log('Run %s closed.', obj.id);
+            obj.save_session();
+        end
+
+        function release(obj)
+            %RELEASE Safe, and hand back the DAQ and ScanImage -- devices stay open.
+            %   For handing the devices to another run (the window's wavelength
+            %   switch and Resume): ScanImage is restored now, not whenever the
+            %   new run happens to touch it.
             obj.make_safe();
             if obj.opened.power
-                try, obj.hw.power.close(); catch, end
+                try
+                    obj.hw.power.close();
+                catch err
+                    obj.log(['Could not close the DAQ power session (%s). Check the beam is ' ...
+                             'off on ScopeController.'], err.message);
+                end
                 obj.opened.power = false;
             end
             if obj.opened.si
@@ -414,14 +484,6 @@ classdef Session < handle
                 end
                 obj.opened.si = false;
             end
-            for d = {'camera', 'stage', 'slm'}
-                if isfield(obj.hw, d{1}) && ~isempty(obj.hw.(d{1}))
-                    try, obj.hw.(d{1}).close(); catch, end
-                    obj.hw.(d{1}) = [];
-                end
-            end
-            obj.log('Run %s closed.', obj.id);
-            obj.save_session();
         end
 
         function st = stage(obj, name)
@@ -443,6 +505,22 @@ classdef Session < handle
     end
 
     methods (Static)
+        function [S, results] = load_run(run_dir)
+            %LOAD_RUN A run folder's session.mat and finished results, read-only.
+            %   Unlike resume, writes nothing: no log line, no new session.mat.
+            f = fullfile(run_dir, 'session.mat');
+            assert(isfile(f), 'slmalign:noRun', 'No alignment run in %s (no session.mat).', run_dir);
+            S = load(f);
+            results = struct();
+            for n = reshape(fieldnames(S.status), 1, [])
+                sf = fullfile(run_dir, ['stage_' n{1} '.mat']);
+                if any(strcmp(S.status.(n{1}), {'done', 'stale'})) && isfile(sf)
+                    L = load(sf, 'res');
+                    results.(n{1}) = L.res;
+                end
+            end
+        end
+
         function obj = resume(run_dir, hw, varargin)
             %RESUME Reopen a run folder: config, finished stages and their results.
             f = fullfile(run_dir, 'session.mat');
@@ -486,6 +564,19 @@ classdef Session < handle
                     ['Set the Sutter reference first (focus on the slide at the imaging ' ...
                      'plane, then "Set reference").']);
             end
+            if any(strcmp(st.uses, 'slm'))
+                obj.require_slm_wavelength();
+            end
+        end
+
+        function require_slm_wavelength(obj)
+            %   The SLM device belongs to a wavelength (its board and LUT); a run at
+            %   another wavelength would put holograms on the wrong arm while the
+            %   DAQ fires this run's laser.
+            w = obj.hw.slm.wavelength;
+            assert(isequal(w, obj.cfg.wavelength), 'slmalign:slmWavelength', ...
+                ['The connected SLM is the %g nm one, but this run is at %g nm. ' ...
+                 'Reconnect the SLM for this run.'], w, obj.cfg.wavelength);
         end
 
         function require(obj, dev)

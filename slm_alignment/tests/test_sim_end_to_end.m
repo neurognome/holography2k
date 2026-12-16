@@ -88,6 +88,44 @@ function test_sim_end_to_end()
     assert(s4.run('si_fit'), 'one_at_a_time outlier rejection must run');
     s4.close();
 
+    % ---- 5b. a re-planned burn does not get the old burn's stacks ---------------
+    % burn_plan re-run with a different plan, burn NOT re-run: holes and si_fit
+    % must still use the plan the stacks were burned from.
+    s5 = slmalign.Session.resume(s.run_dir, slmalign.hw.connect(s.cfg, 'Simulate', true, 'World', w), ...
+        'Plots', false, 'TimeScale', 0);
+    s5.cfg.burn.seed = 99;
+    assert(s5.run('burn_plan'), 're-plan');
+    assert(strcmp(s5.status.burn, 'stale'), 'the burn is stale after a re-plan');
+    assert(s5.run('holes') && s5.run('si_fit'), 'the old burn can still be analysed');
+    e_xy = local_truth_error(s5.results.si_fit.CoC, w, 400);
+    assert(mean(e_xy) < 1.5, ['analysing an old burn after a re-plan must use the BURNED plan ' ...
+        '(%.1f px; pairing stacks with the new plan gave ~50 px)'], mean(e_xy));
+    s5.close();
+
+    % ---- 6. guards: wrong-wavelength SLM, ScanImage stopped, abort between stages --
+    w6 = slmalign.hw.SimWorld('Seed', 13);
+    P6 = local_paths(base, 'guards');
+    cfg9 = slmalign.merge_cfg(slmalign.sim_config(slmalign.defaults(900)), struct('paths', P6));
+    hw6 = slmalign.hw.connect(cfg9, 'Simulate', true, 'World', w6);
+    hw6.slm.wavelength = 1100;                       % the 1100 nm board is connected
+    s6 = slmalign.Session(cfg9, hw6, 'Plots', false, 'TimeScale', 0);
+    [ok, err] = s6.run('compile_probes');
+    assert(~ok && strcmp(err.identifier, 'slmalign:slmWavelength'), ...
+        'a 900 nm run must refuse the 1100 nm SLM');
+    hw6.slm.wavelength = 900;
+    s6.hw = hw6;
+    w6.si_plane = 30;                                % ScanImage left imaging
+    s6.set_reference();
+    assert(s6.run('background'), 'background');
+    assert(isnan(w6.si_plane) && s6.results.background.mean < w6.bg_level + 1, ...
+        'the background must be taken with ScanImage stopped (mean %.1f)', s6.results.background.mean);
+    s6.on_stage = @(n, st) local_abort_on(s6, n, st, 'compile_probes');
+    [ok, err] = s6.run_remaining();
+    assert(~ok && strcmp(err.identifier, 'slmalign:aborted'), 'the sequence stops');
+    assert(strcmp(s6.status.compile_probes, 'done') && strcmp(s6.status.si_depth, 'pending'), ...
+        'an ABORT that lands as a stage finishes must stop the NEXT one from starting');
+    s6.close();
+
     fprintf('PASS test_sim_end_to_end\n');
 end
 
@@ -111,6 +149,10 @@ end
 
 function local_abort_at(s, frac, at)
     if frac >= at, s.abort(); end
+end
+
+function local_abort_on(s, name, st, when)
+    if strcmp(name, when) && strcmp(st, 'done'), s.abort(); end
 end
 
 function local_rm(d)

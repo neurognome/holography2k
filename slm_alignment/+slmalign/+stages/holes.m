@@ -10,8 +10,8 @@ function res = holes(s)
 %   window there (falling back to the whole frame); the last n_previous holes are
 %   always excluded so the same one is never found twice.
     c = s.cfg.holes;
-    plan = s.results.burn_plan;
     B = s.results.burn;
+    plan = s.burned_plan();          % the plan these stacks were burned from
     T = plan.holes;
     nP = numel(plan.planes);
     rd = @(f) mean(slmalign.io.read_stack(f, nP, B.channels_saved, 'last'), 4);

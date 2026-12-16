@@ -20,7 +20,11 @@ function test_replay()
     s.close();
 
     % ---- 1. same config: identical ------------------------------------------------
+    logf = fullfile(s.run_dir, 'run.log');
+    before = dir(logf);
     [r1, c1] = replay_slm_alignment(s.run_dir, 'Plots', false);
+    after = dir(logf);
+    assert(after.bytes == before.bytes, 'a replay must not write to the source run''s log');
     assert(max(c1.xy_px) < 1e-6 && max(c1.z_um) < 1e-6, ...
         'a replay with the same config must reproduce the calibration exactly (%.3g px)', max(c1.xy_px));
     assert(isfile(fullfile(s.run_dir, 'stage_si_fit.mat')), 'the source run is untouched');

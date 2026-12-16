@@ -45,8 +45,9 @@ classdef ScanImageClient < handle
             f = obj.local_path(r.file);
         end
         function r = close(obj)
-            r = [];
-            try, r = obj.rpc.call('close_session', struct(), obj.timeout); catch, end
+            %CLOSE Hand ScanImage back. Errors (not swallowed): a restore that did
+            %   not complete must reach the operator, with the SI side's remedy.
+            r = obj.rpc.call('close_session', struct(), obj.timeout);
         end
         function p = local_path(obj, p)
             % The file as THIS computer reaches it.

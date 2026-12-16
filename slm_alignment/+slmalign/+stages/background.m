@@ -1,6 +1,7 @@
 function res = background(s)
 %BACKGROUND Camera frames with every laser dark, to subtract from everything after.
     s.beam_off();
+    s.stop_scanimage();     % ScanImage's own fluorescence must not be in the background
     n = s.cfg.background.n_frames;
     frames = double(s.hw.camera.grab(n));
     res = struct();

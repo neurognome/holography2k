@@ -52,6 +52,8 @@ classdef SLMAlignmentApp < handle
     properties (Access = private)
         WlDrop
         RunLabel
+        ResumeButton
+        UseProbeButton
         DevLamps = struct()
         DevButtons = struct()
         LiveButton
@@ -411,7 +413,10 @@ classdef SLMAlignmentApp < handle
 
         function new_run(app, c)
             hw = app.session.hw;
-            app.session.make_safe();
+            % Hand the old run's DAQ and ScanImage sessions back NOW: the new run
+            % only reopens them when one of its stages needs them, and closing the
+            % window before that would leave ScanImage in alignment settings.
+            app.session.release();
             % The SLM belongs to a wavelength; a different one must be reopened.
             if isfield(hw, 'slm') && ~isempty(hw.slm) && hw.slm.wavelength ~= c.wavelength
                 try, hw.slm.close(); catch, end
@@ -427,7 +432,24 @@ classdef SLMAlignmentApp < handle
             d = uigetdir(app.session.cfg.paths.run_root, 'Choose an alignment run folder');
             if isequal(d, 0), return; end
             try
-                s = slmalign.Session.resume(d, app.session.hw, 'TimeScale', double(~app.simulate));
+                S = load(fullfile(d, 'session.mat'), 'cfg');
+            catch err
+                app.session.log('Cannot resume %s: %s', d, err.message);
+                return
+            end
+            hw = app.session.hw;
+            app.session.release();
+            % The SLM belongs to a wavelength (board + LUT). A run at another one
+            % must not drive it -- its holograms would go to the wrong arm while
+            % the DAQ fires this run's laser.
+            if isfield(hw, 'slm') && ~isempty(hw.slm) && hw.slm.wavelength ~= S.cfg.wavelength
+                app.session.log(['The connected SLM is the %g nm one; this run is %g nm. ' ...
+                    'Closed it: connect the SLM again.'], hw.slm.wavelength, S.cfg.wavelength);
+                try, hw.slm.close(); catch, end
+                hw.slm = [];
+            end
+            try
+                s = slmalign.Session.resume(d, hw, 'TimeScale', double(~app.simulate));
             catch err
                 app.session.log('Cannot resume %s: %s', d, err.message);
                 return
@@ -541,7 +563,13 @@ classdef SLMAlignmentApp < handle
             app.LiveButton.Enable = local_onoff(idle && has('camera'));
             app.LiveButton.Text = local_iif(isempty(app.live), 'Live view', 'Stop live view');
             app.SpotOn.Enable = local_onoff(idle && has('slm') && has('power') && has('camera'));
-            app.SpotOff.Enable = local_onoff(has('power'));
+            % Beam OFF is disabled during a stage too: a second call to the DAQ
+            % while the stage's is in flight would time the stage out. ABORT is the
+            % way to stop a stage, and it leaves the beam off.
+            app.SpotOff.Enable = local_onoff(idle && has('power'));
+            app.ResumeButton.Enable = local_onoff(idle);
+            app.UseProbeButton.Enable = local_onoff(idle);
+            app.ParamTable.Enable = local_onoff(idle);
             app.RefButton.Enable = local_onoff(idle && has('stage'));
             ref = has('stage') && s.hw.stage.reference_set;
             app.RefLabel.Text = local_iif(ref, 'Reference SET', 'Reference not set');
@@ -604,7 +632,8 @@ classdef SLMAlignmentApp < handle
                     'Tooltip', sprintf('Connect the %s (again)', app.DEV_NAMES{k}), ...
                     'ButtonPushedFcn', @(~, ~) app.connect(d));
             end
-            uibutton(top, 'Text', 'Resume run...', 'ButtonPushedFcn', @(~, ~) app.on_resume());
+            app.ResumeButton = uibutton(top, 'Text', 'Resume run...', ...
+                'ButtonPushedFcn', @(~, ~) app.on_resume());
             app.RunLabel = uilabel(top, 'Text', '', 'FontColor', [0.3 0.3 0.3]);
             uilabel(top, 'Text', '');
 
@@ -639,10 +668,10 @@ classdef SLMAlignmentApp < handle
             app.SpotOff.Layout.Column = [3 4];
             app.PeakLabel = uilabel(sg, 'Text', 'peak -');
             app.PeakLabel.Layout.Column = [1 2];
-            b = uibutton(sg, 'Text', 'Use as probe power', ...
+            app.UseProbeButton = uibutton(sg, 'Text', 'Use as probe power', ...
                 'Tooltip', 'The test spot''s mW becomes the probe power for the stages', ...
                 'ButtonPushedFcn', @(~, ~) app.use_probe_power());
-            b.Layout.Column = [3 4];
+            app.UseProbeButton.Layout.Column = [3 4];
             app.RefButton = uibutton(sg, 'Text', 'Set Sutter reference here', 'FontWeight', 'bold', ...
                 'ButtonPushedFcn', @(~, ~) app.set_reference());
             app.RefButton.Layout.Column = [1 3];

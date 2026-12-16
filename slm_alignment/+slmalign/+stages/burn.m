@@ -57,9 +57,11 @@ function res = burn(s)
                'may be faint.'], nnz(clamped));
     end
     si_size = s.hw.si.frame_size;
+    % The plan EXECUTED, kept with the stacks it produced: holes and si_fit match
+    % stacks to holes by plan row, so they must not read a burn_plan re-run since.
     res = struct('files', {files}, 'base_file', base, 'ref_files', {refs}, ...
         'delivered_mW', delivered, 'actual_s', actual, 'clamped', clamped, ...
-        'channels_saved', ch, 'si_size', si_size, 'planes', plan.planes);
+        'channels_saved', ch, 'si_size', si_size, 'planes', plan.planes, 'plan', plan);
     res.summary = sprintf('%d holes burned and imaged over %d planes (%d clamped).', ...
         numel(todo), numel(plan.planes), nnz(clamped));
 end

@@ -1,6 +1,7 @@
 function res = si_fit(s)
 %SI_FIT ScanImage <-> camera and ScanImage <-> SLM, and the assembled CoC.
-    T = s.results.burn_plan.holes;
+    plan = s.burned_plan();          % the plan the holes were burned from
+    T = plan.holes;
     Hs = s.results.holes;
     holes = struct('si', Hs.si, 'cam', [T.cam_row T.cam_col T.opt_z], 'slm', T.slm, ...
         'z', Hs.z, 'detected', Hs.detected);
@@ -11,7 +12,7 @@ function res = si_fit(s)
         'camToSLM', fs.camToSLM, 'SLMtoCam', fs.SLMtoCam, 'SLMtoPower', fs.SLMtoPower, ...
         'CamToSI', res.CamToSI, 'SItoCam', res.SItoCam, 'SItoSLM', res.SItoSLM, ...
         'SLMtoSI', res.SLMtoSI);
-    rt = slmalign.fit.roundtrip(res.CoC, Hs.si_size, s.results.burn_plan.planes, 10000, s.cfg.fit.seed);
+    rt = slmalign.fit.roundtrip(res.CoC, Hs.si_size, plan.planes, 10000, s.cfg.fit.seed);
     res.roundtrip = rt;
     res.summary = sprintf('%s %s', res.summary, rt.summary);
     if s.plots, slmalign.plot.si_fit(s.axes_for('si_fit', 2), res); end

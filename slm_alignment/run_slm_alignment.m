@@ -12,9 +12,10 @@ function s = run_slm_alignment(varargin)
 %   stage that moves the Sutter refuses to start.
 %
 %   Returns the Session, still connected; s.close() hands back the DAQ and
-%   ScanImage and closes the ports. Errors if a stage fails, after leaving the
-%   hardware safe; the run folder keeps every stage that finished, so
-%   'Resume' carries on from there.
+%   ScanImage and closes the ports. If a stage fails it closes the session
+%   itself -- beam off, ScanImage restored, ports released, since nothing else
+%   could once the error unwinds -- and then raises the error; the run folder
+%   keeps every stage that finished, so 'Resume' carries on from there.
 %
 %   See also SLMAlignmentApp, slmalign.Session, slmalign.defaults.
     p = inputParser;
@@ -50,6 +51,9 @@ function s = run_slm_alignment(varargin)
     end
     [ok, err] = s.run_remaining(o.Upto);
     if ~ok
+        s.log(['Stopped. Every finished stage is kept in %s; carry on with ' ...
+               'run_slm_alignment(''Resume'', ''%s'', ''SetReference'', true).'], s.run_dir, s.run_dir);
+        s.close();
         rethrow(err);
     end
 end

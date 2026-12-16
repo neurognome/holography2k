@@ -36,7 +36,7 @@ classdef PowerClient < handle
             obj.last = r;
         end
         function close(obj)
-            try, obj.rpc.call('close_session', struct(), obj.timeout); catch, end
+            obj.rpc.call('close_session', struct(), obj.timeout);
         end
     end
 end

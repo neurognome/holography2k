@@ -33,10 +33,8 @@ function [s, cmp] = replay_slm_alignment(source, varargin)
 
     stamp = char(datetime('now', 'Format', 'yyMMdd_HHmmss'));
     if isfolder(source)
-        S = load(fullfile(source, 'session.mat'));
+        [S, R] = slmalign.Session.load_run(source);    % read-only: no log, no save
         cfg = slmalign.merge_cfg(S.cfg, o.Config);
-        old = slmalign.Session.resume(source, struct('simulated', S.simulated), 'Plots', false);
-        R = old.results;
         old_coc = [];
         if isfield(R, 'si_fit'), old_coc = R.si_fit.CoC; end
         keep = {'compile_probes', 'background', 'si_depth', 'coarse', 'fine', 'superfine', ...
